@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>星座エディタ</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif; margin: 0; background: #02041a; color: #fef3c7; overflow: hidden; }
+  #sky { position: fixed; inset: 0; cursor: crosshair; touch-action: none; }
+  #ui {
+    position: fixed; top: 12px; left: 12px; right: 12px;
+    background: rgba(0,0,0,0.6); backdrop-filter: blur(8px);
+    border: 1px solid rgba(253,230,138,0.2);
+    border-radius: 12px; padding: 10px 14px;
+    z-index: 10;
+  }
+  #ui h1 { font-weight: bold; color: #fde68a; }
+  #ui button, #ui select, #ui input[type=text] {
+    background: rgba(255,255,255,0.06); color: #fef3c7;
+    border: 1px solid rgba(253,230,138,0.2); border-radius: 6px;
+    padding: 4px 10px; font-size: 13px; cursor: pointer;
+  }
+  #ui button:hover { background: rgba(253,230,138,0.15); }
+  #ui .mode-active { background: rgba(253,230,138,0.25); border-color: #fde68a; }
+  #saved {
+    position: fixed; bottom: 0; left: 0; right: 0;
+    background: rgba(0,0,0,0.7); backdrop-filter: blur(8px);
+    border-top: 1px solid rgba(253,230,138,0.2);
+    padding: 8px 12px; max-height: 30vh; overflow-y: auto;
+    z-index: 10;
+    transition: transform 0.3s;
+  }
+  #saved.collapsed { transform: translateY(calc(100% - 36px)); }
+  #toggleSaved { font-size: 12px; cursor: pointer; user-select: none; }
+  .star-item { background: rgba(255,255,255,0.05); border-radius: 8px; padding: 6px 10px; margin: 4px 0; display: flex; gap: 8px; align-items: center; }
+  .star-item:hover { background: rgba(253,230,138,0.1); }
+  @keyframes star-twinkle {
+    0%, 100% { opacity: 1; }
+    50%      { opacity: 0.4; }
+  }
+  .toast { position: fixed; bottom: 50%; left: 50%; transform: translate(-50%, 50%); background: rgba(253,230,138,0.9); color: #1a1a1a; padding: 12px 20px; border-radius: 999px; font-weight: bold; box-shadow: 0 8px 20px rgba(0,0,0,0.5); animation: toast-pop 0.4s ease-out; z-index: 100; }
+  @keyframes toast-pop {
+    0%   { transform: translate(-50%, 50%) scale(0.7); opacity: 0; }
+    100% { transform: translate(-50%, 50%) scale(1); opacity: 1; }
+  }
+</style>
+</head>
+<body>
+<canvas id="sky" aria-label="星空キャンバス・クリックで星追加"></canvas>
+<section id="ui">
+  <div class="flex items-center justify-between flex-wrap gap-2">
+    <h1>✨ 星座エディタ</h1>
+    <div class="flex items-center gap-2 flex-wrap text-sm">
+      <button id="mAdd" class="mode-btn mode-active" data-mode="add" aria-label="星追加モード">⭐ 追加</button>
+      <button id="mLine" class="mode-btn" data-mode="line" aria-label="結線モード">— 結線</button>
+      <button id="mDel" class="mode-btn" data-mode="del" aria-label="削除モード">🗑 削除</button>
+      <span class="text-amber-200/40">|</span>
+      <input id="cname" type="text" placeholder="星座名" value="新しい星座" class="w-32" aria-label="星座名">
+      <button id="btnSave" aria-label="保存">💾 保存</button>
+      <button id="btnClear" aria-label="現在の星空をクリア">🌑 クリア</button>
+      <button id="btnExport" aria-label="テキストでエクスポート">📋 共有</button>
+    </div>
+  </div>
+  <div class="text-xs text-amber-200/50 mt-1">クリックで星 → 結線モードで2星選択 → 名前+保存。スマホ対応。</div>
+</section>
+
+<aside id="saved" class="text-sm">
+  <div id="toggleSaved" class="text-center text-amber-300 mb-1">▲ 保存済星座 ▲</div>
+  <ul id="savedList"></ul>
+  <p id="savedEmpty" class="text-xs text-amber-200/40 text-center pb-2">まだ保存なし</p>
+</aside>
+
+<script>
+const KEY = 'starfield-constellation:saved';
+const canvas = document.getElementById('sky');
+const ctx = canvas.getContext('2d');
+function resize() { canvas.width = innerWidth; canvas.height = innerHeight; render(); }
+addEventListener('resize', resize);
+resize();
+
+let mode = 'add';
+let stars = [];        // {x, y, size}
+let lines = [];        // {a, b}  indices
+let selected = null;
+let bgStars = [];      // ambient
+
+function genBackground() {
+  bgStars = [];
+  const n = Math.floor((innerWidth * innerHeight) / 4000);
+  for (let i = 0; i < n; i++) {
+    bgStars.push({
+      x: Math.random() * innerWidth,
+      y: Math.random() * innerHeight,
+      r: Math.random() * 0.9 + 0.2,
+      tw: Math.random() * Math.PI * 2,
+      sp: 0.005 + Math.random() * 0.015
+    });
+  }
+}
+genBackground();
+
+function drawBackground(t) {
+  // gradient sky
+  const grad = ctx.createRadialGradient(canvas.width / 2, canvas.height, canvas.width * 0.3, canvas.width / 2, canvas.height, canvas.width * 1.2);
+  grad.addColorStop(0, '#0a0e2e');
+  grad.addColorStop(0.6, '#020419');
+  grad.addColorStop(1, '#000');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // ambient stars
+  bgStars.forEach(s => {
+    s.tw += s.sp;
+    const a = 0.4 + 0.6 * Math.abs(Math.sin(s.tw));
+    ctx.globalAlpha = a;
+    ctx.fillStyle = '#dbeafe';
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+    ctx.fill();
+  });
+  ctx.globalAlpha = 1;
+}
+function drawConstellation() {
+  // lines
+  lines.forEach(l => {
+    const a = stars[l.a], b = stars[l.b];
+    if (!a || !b) return;
+    ctx.strokeStyle = 'rgba(253, 230, 138, 0.55)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+  });
+  // stars
+  stars.forEach((s, i) => {
+    const isSel = (selected === i);
+    const baseR = (s.size || 4);
+    // glow
+    const grad = ctx.createRadialGradient(s.x, s.y, 0, s.x, s.y, baseR * 6);
+    grad.addColorStop(0, 'rgba(253, 230, 138, 0.95)');
+    grad.addColorStop(0.3, 'rgba(253, 230, 138, 0.4)');
+    grad.addColorStop(1, 'rgba(253, 230, 138, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, baseR * 6, 0, Math.PI * 2);
+    ctx.fill();
+    // core
+    ctx.fillStyle = isSel ? '#f59e0b' : '#fef3c7';
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, baseR, 0, Math.PI * 2);
+    ctx.fill();
+    if (isSel) {
+      ctx.strokeStyle = '#f59e0b';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, baseR + 6, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  });
+}
+function render() {
+  drawBackground();
+  drawConstellation();
+}
+let animId = null;
+function animate() {
+  render();
+  animId = requestAnimationFrame(animate);
+}
+animate();
+
+function getPos(ev) {
+  if (ev.touches && ev.touches[0]) return { x: ev.touches[0].clientX, y: ev.touches[0].clientY };
+  return { x: ev.clientX, y: ev.clientY };
+}
+function findStar(x, y, threshold = 18) {
+  for (let i = stars.length - 1; i >= 0; i--) {
+    const s = stars[i];
+    if (Math.hypot(s.x - x, s.y - y) < threshold) return i;
+  }
+  return -1;
+}
+function handlePoint(x, y) {
+  if (mode === 'add') {
+    stars.push({ x, y, size: 3 + Math.random() * 3 });
+  } else if (mode === 'line') {
+    const idx = findStar(x, y);
+    if (idx === -1) return;
+    if (selected === null) { selected = idx; return; }
+    if (selected === idx) { selected = null; return; }
+    const a = Math.min(selected, idx), b = Math.max(selected, idx);
+    if (!lines.find(l => l.a === a && l.b === b)) lines.push({ a, b });
+    selected = null;
+  } else if (mode === 'del') {
+    const idx = findStar(x, y);
+    if (idx === -1) return;
+    stars.splice(idx, 1);
+    lines = lines.filter(l => l.a !== idx && l.b !== idx)
+                 .map(l => ({ a: l.a > idx ? l.a - 1 : l.a, b: l.b > idx ? l.b - 1 : l.b }));
+  }
+}
+canvas.addEventListener('click', e => { const p = getPos(e); handlePoint(p.x, p.y); });
+canvas.addEventListener('touchstart', e => { e.preventDefault(); const p = getPos(e); handlePoint(p.x, p.y); }, { passive: false });
+
+document.querySelectorAll('.mode-btn').forEach(b => b.addEventListener('click', () => {
+  mode = b.dataset.mode;
+  selected = null;
+  document.querySelectorAll('.mode-btn').forEach(x => x.classList.toggle('mode-active', x === b));
+}));
+
+function toast(msg) {
+  const t = document.createElement('div');
+  t.className = 'toast';
+  t.textContent = msg;
+  document.body.appendChild(t);
+  setTimeout(() => t.remove(), 1500);
+}
+function saveConstellation() {
+  if (stars.length === 0) { toast('星がありません'); return; }
+  const name = document.getElementById('cname').value.trim() || '無名星座';
+  const data = {
+    name,
+    at: new Date().toISOString(),
+    w: innerWidth, h: innerHeight,
+    stars: stars.map(s => ({ x: s.x, y: s.y, size: s.size })),
+    lines: lines.slice()
+  };
+  const arr = JSON.parse(localStorage.getItem(KEY) || '[]');
+  arr.unshift(data);
+  arr.splice(20);
+  localStorage.setItem(KEY, JSON.stringify(arr));
+  renderSaved();
+  toast(`「${name}」を保存しました ✨`);
+}
+function loadConstellation(i) {
+  const arr = JSON.parse(localStorage.getItem(KEY) || '[]');
+  const d = arr[i];
+  if (!d) return;
+  const sx = innerWidth / d.w, sy = innerHeight / d.h;
+  stars = d.stars.map(s => ({ x: s.x * sx, y: s.y * sy, size: s.size }));
+  lines = d.lines.slice();
+  selected = null;
+  document.getElementById('cname').value = d.name;
+  toast(`「${d.name}」を読込`);
+}
+function deleteSaved(i) {
+  const arr = JSON.parse(localStorage.getItem(KEY) || '[]');
+  arr.splice(i, 1);
+  localStorage.setItem(KEY, JSON.stringify(arr));
+  renderSaved();
+}
+function escapeHtml(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function renderSaved() {
+  const arr = JSON.parse(localStorage.getItem(KEY) || '[]');
+  const list = document.getElementById('savedList');
+  const empty = document.getElementById('savedEmpty');
+  list.innerHTML = '';
+  if (arr.length === 0) { empty.style.display = ''; return; }
+  empty.style.display = 'none';
+  arr.forEach((d, i) => {
+    const li = document.createElement('li');
+    li.className = 'star-item';
+    const date = new Date(d.at).toLocaleString();
+    li.innerHTML = `<span class="flex-1">⭐ <b>${escapeHtml(d.name)}</b> <span class="text-amber-200/50 text-xs">${d.stars.length}星 / ${d.lines.length}線 / ${escapeHtml(date)}</span></span>`;
+    const load = document.createElement('button');
+    load.textContent = '📂';
+    load.setAttribute('aria-label', `${d.name}を読込`);
+    load.addEventListener('click', () => loadConstellation(i));
+    const del = document.createElement('button');
+    del.textContent = '✕';
+    del.setAttribute('aria-label', `${d.name}を削除`);
+    del.addEventListener('click', () => { if (confirm(`${d.name} を削除しますか？`)) deleteSaved(i); });
+    li.appendChild(load); li.appendChild(del);
+    list.appendChild(li);
+  });
+}
+document.getElementById('btnSave').addEventListener('click', saveConstellation);
+document.getElementById('btnClear').addEventListener('click', () => { stars = []; lines = []; selected = null; });
+document.getElementById('btnExport').addEventListener('click', () => {
+  const name = document.getElementById('cname').value.trim() || '無名星座';
+  const txt = `星座「${name}」: ${stars.length}星 / ${lines.length}線 / ${new Date().toLocaleString()}\nCreated with starfield-constellation app (zerohuman-labs)`;
+  navigator.clipboard?.writeText(txt).then(
+    () => toast('共有テキストをコピー'),
+    () => prompt('手動でコピーしてください', txt)
+  );
+});
+const savedAside = document.getElementById('saved');
+savedAside.classList.add('collapsed');
+document.getElementById('toggleSaved').addEventListener('click', () => savedAside.classList.toggle('collapsed'));
+renderSaved();
+</script>
+</body>
+</html>
